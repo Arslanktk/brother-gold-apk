@@ -9,6 +9,7 @@ import {
   Modal,
   FlatList,
   RefreshControl,
+  TextInput,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -18,6 +19,8 @@ import { VictoryChart, VictoryBar, VictoryAxis, VictoryTheme, VictoryPie, Victor
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import moment from 'moment';
+import { ReportsService } from '../services/reports';
+import { ExportUtils } from '../utils/exportUtils';
 
 export default function ReportsScreen({ navigation, route }) {
   const [logs, setLogs] = useState([]);
@@ -170,82 +173,43 @@ export default function ReportsScreen({ navigation, route }) {
 
   const exportToPDF = async () => {
     try {
-      const chartData = generateChartData();
       const totalAmount = logs.reduce((sum, log) => sum + log.amount_PKR, 0);
+      const approvedRevenue = logs
+        .filter(log => log.approved)
+        .reduce((sum, log) => sum + log.amount_PKR, 0);
       
-      const html = `
-        <html>
-          <head>
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>Brother Gold - Reports</title>
-            <style>
-              body { font-family: Arial, sans-serif; margin: 20px; }
-              .header { text-align: center; margin-bottom: 30px; }
-              .company-name { font-size: 24px; font-weight: bold; color: #FFD700; }
-              .report-title { font-size: 18px; color: #1e3a8a; }
-              .summary { background: #f5f5f5; padding: 15px; border-radius: 8px; margin: 20px 0; }
-              .summary-item { margin: 5px 0; }
-              .table { width: 100%; border-collapse: collapse; margin: 20px 0; }
-              .table th, .table td { border: 1px solid #ddd; padding: 8px; text-align: left; }
-              .table th { background-color: #FFD700; color: #1e3a8a; }
-              .footer { margin-top: 30px; text-align: center; color: #666; }
-            </style>
-          </head>
-          <body>
-            <div class="header">
-              <div class="company-name">Brother Gold Cricket BAT Factory</div>
-              <div class="report-title">${filterType.charAt(0).toUpperCase() + filterType.slice(1)} Report</div>
-              <div>Generated: ${moment().format('YYYY-MM-DD HH:mm:ss')}</div>
-            </div>
-            
-            <div class="summary">
-              <div class="summary-item"><strong>Period:</strong> ${filterType === 'custom' ? `${startDate} to ${endDate}` : filterType}</div>
-              <div class="summary-item"><strong>Total Logs:</strong> ${logs.length}</div>
-              <div class="summary-item"><strong>Total Amount:</strong> ₨${totalAmount.toLocaleString()}</div>
-              <div class="summary-item"><strong>Average per Log:</strong> ₨${(totalAmount / logs.length || 0).toLocaleString()}</div>
-            </div>
-            
-            <table class="table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Worker</th>
-                  <th>Work Description</th>
-                  <th>Amount (PKR)</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${logs.map(log => `
-                  <tr>
-                    <td>${log.date}</td>
-                    <td>${log.worker_name}</td>
-                    <td>${log.nature_of_work}</td>
-                    <td>₨${log.amount_PKR.toLocaleString()}</td>
-                    <td>${log.approved ? 'Approved' : 'Pending'}</td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
-            
-            <div class="footer">
-              <p>Brother Gold Cricket BAT Factory © 2024</p>
-              <p>This report was generated automatically</p>
-            </div>
-          </body>
-        </html>
-      `;
-
-      const { uri } = await Print.printToFileAsync({ html });
+      const summary = {
+        totalLogs: logs.length,
+        totalRevenue: totalAmount,
+        approvedRevenue,
+        pendingRevenue: totalAmount - approvedRevenue,
+        pendingApprovals: logs.filter(log => !log.approved).length,
+        approvedLogs: logs.filter(log => log.approved).length,
+        averagePerLog: logs.length > 0 ? totalAmount / logs.length : 0,
+      };
       
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(uri);
-      } else {
-        Alert.alert('Success', 'PDF generated successfully');
-      }
+      const reportData = {
+        title: `${filterType.charAt(0).toUpperCase() + filterType.slice(1)} Report`,
+        summary,
+        logs: logs.slice(0, 100),
+      };
+      
+      await ExportUtils.generatePDFReport(reportData);
     } catch (error) {
       console.error('Error generating PDF:', error);
       Alert.alert('Error', 'Failed to generate PDF');
+    }
+  };
+
+  const exportToCSV = async (type = 'detailed') => {
+    try {
+      const csvContent = ReportsService.exportToCSV(logs, type);
+      const filename = `brother_gold_${filterType}_${type}_${moment().format('YYYY-MM-DD')}`;
+      
+      await ExportUtils.exportCSV(csvContent, filename);
+    } catch (error) {
+      console.error('Error exporting CSV:', error);
+      Alert.alert('Error', 'Failed to export CSV');
     }
   };
 
@@ -357,12 +321,36 @@ export default function ReportsScreen({ navigation, route }) {
           <View style={styles.logsCard}>
             <View style={styles.logsHeader}>
               <Text style={styles.logsTitle}>Recent Logs</Text>
-              <TouchableOpacity
-                style={styles.exportButton}
-                onPress={exportToPDF}
-              >
-                <Text style={styles.exportButtonText}>Export PDF</Text>
-              </TouchableOpacity>
+              <View style={styles.exportButtons}>
+                <TouchableOpacity
+                  style={[styles.exportButton, styles.csvButton]}
+                  onPress={() => {
+                    Alert.alert(
+                      'Export CSV',
+                      'Choose export type:',
+                      [
+                        {
+                          text: 'Detailed',
+                          onPress: () => exportToCSV('detailed')
+                        },
+                        {
+                          text: 'Summary',
+                          onPress: () => exportToCSV('summary')
+                        },
+                        { text: 'Cancel', style: 'cancel' }
+                      ]
+                    );
+                  }}
+                >
+                  <Text style={styles.exportButtonText}>CSV</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.exportButton}
+                  onPress={exportToPDF}
+                >
+                  <Text style={styles.exportButtonText}>PDF</Text>
+                </TouchableOpacity>
+              </View>
             </View>
             
             {logs.length === 0 ? (
@@ -586,11 +574,19 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     color: '#1e3a8a',
   },
+  exportButtons: {
+    flexDirection: 'row',
+    gap: 8,
+  },
   exportButton: {
     backgroundColor: '#FFD700',
     paddingHorizontal: 15,
     paddingVertical: 8,
     borderRadius: 15,
+    marginLeft: 8,
+  },
+  csvButton: {
+    backgroundColor: '#4caf50',
   },
   exportButtonText: {
     color: '#1e3a8a',

@@ -11,6 +11,7 @@ import {
   FlatList,
   RefreshControl,
   Image,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -18,6 +19,7 @@ import { collection, getDocs, addDoc, updateDoc, doc, query, where } from 'fireb
 import { db, storage } from '../services/firebase';
 import * as ImagePicker from 'expo-image-picker';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { ReportsService } from '../services/reports';
 
 export default function ManagerDashboard({ navigation, user, onLogout }) {
   const [workers, setWorkers] = useState([]);
@@ -31,10 +33,28 @@ export default function ManagerDashboard({ navigation, user, onLogout }) {
   const [logWork, setLogWork] = useState('');
   const [logAmount, setLogAmount] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [analytics, setAnalytics] = useState(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(true);
+  const [selectedRange, setSelectedRange] = useState('monthly');
 
   useEffect(() => {
     loadWorkers();
-  }, [user]);
+    loadAnalytics();
+  }, [user, selectedRange]);
+
+  const loadAnalytics = async () => {
+    if (!user?.assigned_factory) return;
+    
+    setLoadingAnalytics(true);
+    try {
+      const data = await ReportsService.getManagerAnalytics(user.assigned_factory, selectedRange);
+      setAnalytics(data);
+    } catch (error) {
+      console.error('Error loading analytics:', error);
+    } finally {
+      setLoadingAnalytics(false);
+    }
+  };
 
   const loadWorkers = async () => {
     if (!user?.assigned_factory) return;
@@ -141,9 +161,16 @@ export default function ManagerDashboard({ navigation, user, onLogout }) {
 
   const onRefresh = async () => {
     setIsRefreshing(true);
-    await loadWorkers();
+    await Promise.all([loadWorkers(), loadAnalytics()]);
     setIsRefreshing(false);
   };
+
+  const renderKPICard = (label, value, color = '#1e3a8a') => (
+    <View style={[styles.kpiCard, { borderLeftColor: color }]}>
+      <Text style={styles.kpiLabel}>{label}</Text>
+      <Text style={[styles.kpiValue, { color }]}>{value}</Text>
+    </View>
+  );
 
   const renderWorkerItem = ({ item }) => (
     <View style={styles.workerCard}>
@@ -190,6 +217,73 @@ export default function ManagerDashboard({ navigation, user, onLogout }) {
               <Text style={styles.logoutText}>Logout</Text>
             </TouchableOpacity>
           </View>
+
+          <View style={styles.section}>
+            <View style={styles.rangeSelector}>
+              {['daily', 'weekly', 'monthly', 'yearly'].map((range) => (
+                <TouchableOpacity
+                  key={range}
+                  style={[
+                    styles.rangeButton,
+                    selectedRange === range && styles.rangeButtonActive
+                  ]}
+                  onPress={() => setSelectedRange(range)}
+                >
+                  <Text
+                    style={[
+                      styles.rangeButtonText,
+                      selectedRange === range && styles.rangeButtonTextActive
+                    ]}
+                  >
+                    {range.charAt(0).toUpperCase() + range.slice(1)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+
+          {loadingAnalytics ? (
+            <View style={styles.loadingContainer}>
+              <ActivityIndicator size="large" color="#1e3a8a" />
+              <Text style={styles.loadingText}>Loading analytics...</Text>
+            </View>
+          ) : analytics && (
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>Performance Metrics</Text>
+              <View style={styles.kpiGrid}>
+                {renderKPICard(
+                  'Total Revenue',
+                  `₨${analytics.summary.totalRevenue.toLocaleString()}`,
+                  '#FFD700'
+                )}
+                {renderKPICard(
+                  'Approved Revenue',
+                  `₨${analytics.summary.approvedRevenue.toLocaleString()}`,
+                  '#4caf50'
+                )}
+                {renderKPICard(
+                  'Pending Revenue',
+                  `₨${analytics.summary.pendingRevenue.toLocaleString()}`,
+                  '#ff9800'
+                )}
+                {renderKPICard(
+                  'Total Logs',
+                  analytics.summary.totalLogs.toLocaleString(),
+                  '#1e3a8a'
+                )}
+                {renderKPICard(
+                  'Active Workers',
+                  analytics.summary.activeWorkers.toLocaleString(),
+                  '#2196f3'
+                )}
+                {renderKPICard(
+                  'Pending Approvals',
+                  analytics.summary.pendingApprovals.toLocaleString(),
+                  '#f44336'
+                )}
+              </View>
+            </View>
+          )}
 
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>Quick Actions</Text>
@@ -520,5 +614,68 @@ const styles = StyleSheet.create({
     width: 100,
     height: 100,
     borderRadius: 50,
+  },
+  rangeSelector: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  rangeButton: {
+    flex: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    marginHorizontal: 4,
+    backgroundColor: 'rgba(255, 255, 255, 0.7)',
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  rangeButtonActive: {
+    backgroundColor: '#1e3a8a',
+  },
+  rangeButtonText: {
+    fontSize: 12,
+    color: '#1e3a8a',
+    fontWeight: '600',
+  },
+  rangeButtonTextActive: {
+    color: '#FFD700',
+  },
+  loadingContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 40,
+  },
+  loadingText: {
+    marginTop: 10,
+    color: '#1e3a8a',
+    fontSize: 14,
+  },
+  kpiGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+  },
+  kpiCard: {
+    width: '48%',
+    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+    padding: 15,
+    borderRadius: 12,
+    marginBottom: 12,
+    borderLeftWidth: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  kpiLabel: {
+    fontSize: 12,
+    color: '#666',
+    marginBottom: 8,
+    fontWeight: '600',
+  },
+  kpiValue: {
+    fontSize: 18,
+    fontWeight: 'bold',
   },
 });
